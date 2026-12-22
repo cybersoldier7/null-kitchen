@@ -3,13 +3,9 @@
 :class:`OrchDirector` runs one ``(task_id, stage, seat, attempt)`` attempt
 through the full NULL lifecycle in a fixed order that callers cannot
 reorder: input validation, the F4 credential gate, key derivation,
-single-owner lease acquisition, exactly-once replay, execution, call
-capture, the matrix-enforced cache write, and a best-effort lease
-release.  The pinned invariant is the F4 contract: no lease, no
-capture, and no cache write ever happen without a credential that
-:func:`~nullcore.orch.cache_matrix.verify_credential` has already
-accepted, and the executor never runs while a captured replay already
-holds the byte-identical response.
+single-owner lease acquisition, config-and-request-bound replay,
+execution, call capture, the matrix-enforced cache write, and a
+best-effort lease release.
 """
 
 from __future__ import annotations
@@ -97,13 +93,8 @@ class OrchDirector:
         request_bytes: bytes,
         executor: Callable[[bytes], bytes],
     ) -> tuple[bytes, bool]:
-        """Run one attempt through the fixed NULL lifecycle.
-
-        Returns ``(response_bytes, from_replay)`` where ``from_replay``
-        is True exactly when a captured replay served the response and
-        the executor was not called.
-        """
-        # 1. INPUT VALIDATION: reject every malformed argument first.
+        """Run one attempt through the fixed NULL lifecycle."""
+        # 1. INPUT VALIDATION.
         _require_non_empty_str(task_id, "task_id")
         _require_non_empty_str(stage, "stage")
         _require_non_empty_str(seat, "seat")
@@ -133,22 +124,23 @@ class OrchDirector:
             )
         if not callable(executor):
             raise DirectorError("executor must be callable")
-        # 2. CREDENTIAL GATE (F4 CONTRACT): zero side effects before this
-        #    passes; a MatrixViolationError propagates unchanged.
+        # 2. CREDENTIAL GATE (F4 CONTRACT).
         verify_credential(lifecycle_state, stage_vector, status)
         # 3. DERIVE KEYS.
         idem_key = make_idempotency_key(task_id, stage, seat, attempt)
         cache_key = make_cache_key(config_hash, task_id, stage, seat, attempt)
-        # 4. LEASE ACQUIRE: single-owner gating per attempt token.
+        # 4. LEASE ACQUIRE.
         upgrade_token = idem_key
         owner_id = seat
         acquired = self._lease.acquire(upgrade_token, owner_id, self._lease_ttl_ms)
         if not acquired:
             raise DirectorError("lease held by another owner")
         try:
-            # 5. REPLAY CHECK (exactly-once).
+            # 5. BOUND REPLAY CHECK (mismatched request/config raises 409).
             try:
-                cached_response = self._reader.replay(upgrade_token)
+                cached_response = self._reader.replay_checked(
+                    upgrade_token, request_bytes, config_hash
+                )
             except ReplayNotFoundError:
                 pass
             else:
@@ -157,7 +149,7 @@ class OrchDirector:
             response_bytes = executor(request_bytes)
             if not isinstance(response_bytes, bytes):
                 raise DirectorError("executor must return bytes")
-            # 7. CAPTURE STORE.
+            # 7. CAPTURE STORE (binds config_hash).
             self._capture.store(
                 upgrade_token,
                 task_id,
@@ -167,8 +159,9 @@ class OrchDirector:
                 request_bytes,
                 response_bytes,
                 self._clock_ms,
+                config_hash=config_hash,
             )
-            # 8. CACHE WRITE: store re-checks matrix and flag invariant.
+            # 8. CACHE WRITE.
             self._cache.write(
                 cache_key,
                 config_hash,
