@@ -1,19 +1,4 @@
-"""Deterministic unit tests for the web door over the ORCH bridge.
-
-The FastAPI route handlers are exercised directly: ``build_router``
-closes a real OrchBridge over a real OrchDirector backed by a
-throwaway SQLite database, and every test pulls the endpoint callables
-out of ``router.routes`` and calls them synchronously with
-``TaskRequest`` instances -- no HTTP client, no server, no network.
-Coverage: the happy executed payload, the replay payload with an
-untouched executor, the full 4xx mapping (invalid base64, invalid enum
-strings for every mapped field, envelope rejection naming the field,
-unknown seat, credential denial, lease contention, evicted tombstone,
-cache conflict), the seats listing, the router construction gate, and
-the unmapped executor exception that must propagate unchanged.  All
-timing comes from a fake monotonic clock; the connection is closed in
-tearDown; no test sleeps or touches the network.
-"""
+"""Deterministic unit tests for the web door over the ORCH bridge."""
 
 from __future__ import annotations
 
@@ -25,8 +10,8 @@ import unittest
 from fastapi import HTTPException
 
 from nullcore.orch.bridge import BridgeError, OrchBridge
-from nullcore.orch.cache_matrix import CacheStatus, CacheTier
 from nullcore.orch.cache_key import make_cache_key
+from nullcore.orch.cache_matrix import CacheStatus, CacheTier
 from nullcore.orch.cache_store import CacheStore
 from nullcore.orch.capture import CallCapture
 from nullcore.orch.director import OrchDirector
@@ -63,7 +48,7 @@ class CountingExecutor:
 
 
 def make_request(**overrides) -> TaskRequest:
-    """Return a fully valid VERIFIED wire request with overrides."""
+    """Return a valid untrusted caller PROVISIONAL request with overrides."""
     fields = {
         "task_id": "task-web",
         "stage": "S1",
@@ -71,10 +56,10 @@ def make_request(**overrides) -> TaskRequest:
         "attempt": 0,
         "config_hash": "cfg-web",
         "request_b64": base64.b64encode(b"request").decode("ascii"),
-        "lifecycle_state": "VERIFIED",
-        "stage_vector": dict(FULL_VECTOR),
-        "tier": "T0",
-        "status": "TERMINAL_VERIFIED",
+        "lifecycle_state": "PROVISIONAL",
+        "stage_vector": {},
+        "tier": "T2",
+        "status": "PROVISIONAL",
         "degraded_flag": False,
     }
     fields.update(overrides)
@@ -96,7 +81,7 @@ def seats_endpoint(router) -> callable:
 
 
 class TestWebRoutes(unittest.TestCase):
-    """Route construction, payload shapes, and the 4xx mapping."""
+    """Route construction, payload shapes, trust boundary, and 4xx mapping."""
 
     def setUp(self) -> None:
         self._temp_dir = tempfile.TemporaryDirectory()
@@ -146,6 +131,7 @@ class TestWebRoutes(unittest.TestCase):
             b"request",
             b"replayed-response",
             self._clock,
+            config_hash="cfg-web",
         )
         payload = self._submit(make_request())
         self.assertEqual(
@@ -191,8 +177,28 @@ class TestWebRoutes(unittest.TestCase):
     def test_credential_denial_maps_to_403(self) -> None:
         with self.assertRaises(HTTPException) as caught:
             self._submit(
-                make_request(lifecycle_state="PROVISIONAL", status="TERMINAL_VERIFIED")
+                make_request(lifecycle_state="DRAFTING", status="PROVISIONAL")
             )
+        self.assertEqual(caught.exception.status_code, 403)
+        self.assertEqual(self._executor.calls, 0)
+
+    def test_caller_verified_lifecycle_rejected_403(self) -> None:
+        with self.assertRaises(HTTPException) as caught:
+            self._submit(make_request(lifecycle_state="VERIFIED"))
+        self.assertEqual(caught.exception.status_code, 403)
+        self.assertEqual(self._executor.calls, 0)
+
+    def test_caller_terminal_status_rejected_403(self) -> None:
+        with self.assertRaises(HTTPException) as caught:
+            self._submit(
+                make_request(status="TERMINAL_VERIFIED", tier="T3")
+            )
+        self.assertEqual(caught.exception.status_code, 403)
+        self.assertEqual(self._executor.calls, 0)
+
+    def test_caller_stage_vector_rejected_403(self) -> None:
+        with self.assertRaises(HTTPException) as caught:
+            self._submit(make_request(stage_vector=dict(FULL_VECTOR)))
         self.assertEqual(caught.exception.status_code, 403)
         self.assertEqual(self._executor.calls, 0)
 
@@ -214,8 +220,8 @@ class TestWebRoutes(unittest.TestCase):
             "S1",
             "seat-alpha",
             0,
-            CacheTier.T0,
-            CacheStatus.TERMINAL_VERIFIED,
+            CacheTier.T2,
+            CacheStatus.PROVISIONAL,
             False,
             b"original-payload",
             self._clock,
@@ -236,8 +242,8 @@ class TestWebRoutes(unittest.TestCase):
             "S1",
             "seat-alpha",
             0,
-            CacheTier.T0,
-            CacheStatus.TERMINAL_VERIFIED,
+            CacheTier.T2,
+            CacheStatus.PROVISIONAL,
             False,
             b"original-payload",
             self._clock,
