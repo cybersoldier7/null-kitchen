@@ -34,8 +34,6 @@ from nullcore.orch.state_backend import create_connection
 from nullcore.orch.web_routes import TaskRequest
 from nullcore.orch.wiring import build_services
 
-FULL_VECTOR = {"S5": "PASSED", "S6": "PASSED", "S7": "PASSED"}
-
 SERVICE_KEYS = {"connection", "director", "bridge", "router"}
 
 
@@ -61,8 +59,6 @@ class TestWiring(unittest.TestCase):
             services["connection"].close()
 
     def test_connection_pragmas(self) -> None:
-        # A raw in-memory connection takes the busy timeout and keeps
-        # its RAM journal: the WAL pair must not be requested there.
         memory_conn = create_connection()
         try:
             self.assertEqual(
@@ -75,7 +71,6 @@ class TestWiring(unittest.TestCase):
             )
         finally:
             memory_conn.close()
-        # The assembled stack's connection carries the same timeout.
         services = build_services()
         try:
             self.assertEqual(
@@ -86,8 +81,6 @@ class TestWiring(unittest.TestCase):
             )
         finally:
             services["connection"].close()
-        # A file-backed connection additionally takes WAL journaling
-        # and synchronous=NORMAL for durable cross-process sharing.
         with tempfile.TemporaryDirectory() as temp_dir:
             file_conn = create_connection(f"{temp_dir}/state.sqlite3")
             try:
@@ -125,10 +118,10 @@ class TestWiring(unittest.TestCase):
             attempt=0,
             config_hash="cfg-m2",
             request_b64=base64.b64encode(b"request").decode("ascii"),
-            lifecycle_state="VERIFIED",
-            stage_vector=dict(FULL_VECTOR),
-            tier="T0",
-            status="TERMINAL_VERIFIED",
+            lifecycle_state="PROVISIONAL",
+            stage_vector={},
+            tier="T2",
+            status="PROVISIONAL",
             degraded_flag=False,
         )
         try:
