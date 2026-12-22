@@ -6,21 +6,12 @@
 
 * ``POST /api/task`` decodes a strict-base64 payload, maps the wire
   strings onto the M1a/M1b enums through their value constructors,
+  enforces the untrusted-caller boundary (callers may never self-declare
+  ``VERIFIED``, ``TERMINAL_VERIFIED``, or ``stage_vector`` verdicts),
   builds a validated :class:`~nullcore.orch.task_envelope.TaskEnvelope`,
   and submits it through the bridge onto a fresh
-  :class:`~nullcore.orch.task_envelope.StageVector`.  Every mapped
-  rejection carries an HTTP status: malformed wire input is 400, a
-  denied credential is 403, an evicted cache tombstone is 410,
-  capture/cache conflicts and lease contention are 409, and any other
-  director or bridge failure is 400.  Exceptions outside the map (an
-  executor failure, for instance) propagate unchanged.
+  :class:`~nullcore.orch.task_envelope.StageVector`.
 * ``GET /api/seats`` returns the sorted registered seat names.
-
-The module holds no state at import time and performs no I/O: the
-router is built per call, the database work belongs to the injected
-bridge's director, and every request runs the full fixed M1c
-lifecycle.  No network happens here -- FastAPI owns the socket, this
-module only translates values and exceptions.
 """
 
 from __future__ import annotations
@@ -62,12 +53,7 @@ class TaskRequest(BaseModel):
 
 
 def _map_enum(raw: str, enum_cls: type, field_name: str):
-    """Map a wire string onto an enum member via its value constructor.
-
-    Raises:
-        HTTPException: 400 naming the field when the string is not a
-            valid value of ``enum_cls``.
-    """
+    """Map a wire string onto an enum member via its value constructor."""
     try:
         return enum_cls(raw)
     except (KeyError, ValueError):
@@ -78,12 +64,7 @@ def _map_enum(raw: str, enum_cls: type, field_name: str):
 
 
 def build_router(bridge: OrchBridge) -> APIRouter:
-    """Close one OrchBridge into a fresh APIRouter with two routes.
-
-    Raises:
-        BridgeError: when ``bridge`` is not an
-            :class:`~nullcore.orch.bridge.OrchBridge`.
-    """
+    """Close one OrchBridge into a fresh APIRouter with two routes."""
     if not isinstance(bridge, OrchBridge):
         raise BridgeError(
             f"bridge must be an OrchBridge, got {type(bridge).__name__}"
@@ -107,8 +88,23 @@ def build_router(bridge: OrchBridge) -> APIRouter:
         )
         tier = _map_enum(request.tier, CacheTier, "tier")
         status = _map_enum(request.status, CacheStatus, "status")
-        # 3. Envelope construction: the M1d validation messages pass
-        #    through unchanged so the caller sees the offending field.
+        # 2b. Trust boundary: callers cannot self-attest verification.
+        if lifecycle_state is OrchState.VERIFIED:
+            raise HTTPException(
+                status_code=403,
+                detail="caller cannot self-declare lifecycle_state='VERIFIED'",
+            )
+        if status is CacheStatus.TERMINAL_VERIFIED:
+            raise HTTPException(
+                status_code=403,
+                detail="caller cannot self-declare status='TERMINAL_VERIFIED'",
+            )
+        if request.stage_vector:
+            raise HTTPException(
+                status_code=403,
+                detail="caller cannot self-declare stage_vector verdicts",
+            )
+        # 3. Envelope construction (stage_vector forced empty server-side).
         try:
             envelope = TaskEnvelope(
                 task_id=request.task_id,
@@ -118,15 +114,14 @@ def build_router(bridge: OrchBridge) -> APIRouter:
                 config_hash=request.config_hash,
                 request_bytes=request_bytes,
                 lifecycle_state=lifecycle_state,
-                stage_vector=request.stage_vector,
+                stage_vector={},
                 tier=tier,
                 status=status,
                 degraded_flag=request.degraded_flag,
             )
         except TaskEnvelopeError as exc:
             raise HTTPException(status_code=400, detail=str(exc))
-        # 4. Submission through the bridge onto a fresh stage vector;
-        #    only the mapped exceptions become HTTP errors.
+        # 4. Submission through the bridge onto a fresh stage vector.
         vector = StageVector()
         try:
             response, from_replay = bridge.submit(envelope, vector)
@@ -142,8 +137,7 @@ def build_router(bridge: OrchBridge) -> APIRouter:
             raise HTTPException(status_code=400, detail=str(exc))
         except BridgeError as exc:
             raise HTTPException(status_code=400, detail=str(exc))
-        # 5. Success: the response rides back as strict base64 plus the
-        #    recorded stage verdicts.
+        # 5. Success.
         return {
             "response_b64": base64.b64encode(response).decode("ascii"),
             "from_replay": from_replay,
