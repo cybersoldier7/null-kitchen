@@ -1,36 +1,4 @@
-"""Deterministic unit tests for the SSE status stream over the ORCH bridge.
-
-The FastAPI route handler is exercised directly: ``build_stream_router``
-closes a real OrchBridge over a real OrchDirector backed by a throwaway
-SQLite database, the ``GET /api/stream/{task_id}`` endpoint callable is
-pulled out of ``router.routes``, and every test calls it synchronously
-with plain keyword arguments -- no HTTP client, no server, no network.
-The returned ``StreamingResponse`` is consumed through its
-``body_iterator`` into a plain list of frame strings.  starlette wraps
-the endpoint's synchronous generator with ``iterate_in_threadpool``,
-so the body iterator is an async generator even though every frame
-comes from plain synchronous code; a short ``asyncio.run`` drain (no
-server, no network, frames in yield order) collects it.  Because each
-frame is pulled from a threadpool worker, ``setUp`` opens its SQLite
-connection with ``check_same_thread=False`` -- the drain keeps access
-strictly sequential, so no locking concerns arise.
-
-The happy-path credential is ``VERIFIED`` lifecycle with a
-``PROVISIONAL`` claim on ``T2``: a query string cannot carry a
-stage-vector mapping, so every envelope the door builds carries an
-empty credential vector, and a ``TERMINAL_VERIFIED`` claim -- which
-the F4 gate requires to show S5, S6, and S7 PASSED -- would be
-refused.  No stage evidence is fabricated.
-
-Coverage: the executed stream (start, verdict with S6 PASSED and the
-executed note, done), the replay stream (S6 PASSED with the replay
-note and an idle executor), the bad-enum stream (a single error frame
-naming the field, then done, with no start), the credential-denial
-stream (S6 FAILED MatrixViolationError), and the executor-exception
-stream (S6 FAILED RuntimeError).  All timing comes from a fake
-monotonic clock; the connection is closed in tearDown; no test sleeps
-or touches the network.
-"""
+"""Deterministic unit tests for the SSE status stream over the ORCH bridge."""
 
 from __future__ import annotations
 
@@ -83,13 +51,7 @@ def stream_endpoint(router):
 
 
 def drain(response: StreamingResponse) -> list[str]:
-    """Collect a StreamingResponse body into a plain list of strings.
-
-    starlette wraps the endpoint's sync generator with
-    ``iterate_in_threadpool``, so the body iterator is async; the
-    short asyncio drain below collects the frames in yield order
-    without any server or network.
-    """
+    """Collect a StreamingResponse body into a plain list of strings."""
     body = response.body_iterator
 
     async def collect() -> list[str]:
@@ -130,9 +92,6 @@ class TestStreamRoutes(unittest.TestCase):
     def setUp(self) -> None:
         self._temp_dir = tempfile.TemporaryDirectory()
         self._db_path = f"{self._temp_dir.name}/stream_routes.sqlite3"
-        # check_same_thread=False: starlette pulls each frame through
-        # a threadpool worker, so the connection must be usable across
-        # threads; the drain keeps access strictly sequential.
         self._conn = sqlite3.connect(
             self._db_path, check_same_thread=False
         )
@@ -180,8 +139,8 @@ class TestStreamRoutes(unittest.TestCase):
         self.assertEqual(
             events[1][1],
             {
-                "stage_vector": {"S6": "PASSED"},
-                "notes": {"S6": "executed"},
+                "stage_vector": {"TRANSPORT": "PASSED"},
+                "notes": {"TRANSPORT": "executed"},
                 "from_replay": False,
             },
         )
@@ -203,8 +162,8 @@ class TestStreamRoutes(unittest.TestCase):
         self.assertEqual(
             second[1][1],
             {
-                "stage_vector": {"S6": "PASSED"},
-                "notes": {"S6": "replay"},
+                "stage_vector": {"TRANSPORT": "PASSED"},
+                "notes": {"TRANSPORT": "replay"},
                 "from_replay": True,
             },
         )
@@ -237,8 +196,8 @@ class TestStreamRoutes(unittest.TestCase):
         self.assertEqual(
             events[1][1],
             {
-                "stage_vector": {"S6": "FAILED"},
-                "notes": {"S6": "MatrixViolationError"},
+                "stage_vector": {"TRANSPORT": "FAILED"},
+                "notes": {"TRANSPORT": "MatrixViolationError"},
                 "error": "MatrixViolationError",
             },
         )
@@ -261,8 +220,8 @@ class TestStreamRoutes(unittest.TestCase):
         self.assertEqual(
             events[1][1],
             {
-                "stage_vector": {"S6": "FAILED"},
-                "notes": {"S6": "RuntimeError"},
+                "stage_vector": {"TRANSPORT": "FAILED"},
+                "notes": {"TRANSPORT": "RuntimeError"},
                 "error": "RuntimeError",
             },
         )
