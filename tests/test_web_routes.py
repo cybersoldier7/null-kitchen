@@ -115,8 +115,8 @@ class TestWebRoutes(unittest.TestCase):
             base64.b64encode(b"web-response").decode("ascii"),
         )
         self.assertFalse(payload["from_replay"])
-        self.assertEqual(payload["stage_vector"], {"S6": "PASSED"})
-        self.assertEqual(payload["notes"], {"S6": "executed"})
+        self.assertEqual(payload["stage_vector"], {"TRANSPORT": "PASSED"})
+        self.assertEqual(payload["notes"], {"TRANSPORT": "executed"})
         self.assertEqual(self._executor.calls, 1)
 
     def test_replay_path_returns_replay_payload(self) -> None:
@@ -140,8 +140,8 @@ class TestWebRoutes(unittest.TestCase):
         )
         self.assertTrue(payload["from_replay"])
         self.assertEqual(self._executor.calls, 0)
-        self.assertEqual(payload["stage_vector"], {"S6": "PASSED"})
-        self.assertEqual(payload["notes"], {"S6": "replay"})
+        self.assertEqual(payload["stage_vector"], {"TRANSPORT": "PASSED"})
+        self.assertEqual(payload["notes"], {"TRANSPORT": "replay"})
 
     def test_bad_enum_strings_map_to_400(self) -> None:
         cases = [
