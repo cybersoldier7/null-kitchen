@@ -1,16 +1,4 @@
-"""Deterministic unit tests for the task envelope and the ORCH bridge.
-
-Coverage: full envelope field validation with the field name in every
-rejection message, envelope frozen-ness, ``with_attempt`` copying,
-StageVector insertion order and immutability (including record input
-validation), bridge constructor validation, submit argument type
-validation, unknown-seat denial with an untouched vector, the S6
-recording contract for the executed, replay, executor-failure,
-credential-denial, and lease-contention paths, seats() ordering, and
-registry immutability.  All timing comes from a fake monotonic clock;
-every test owns a throwaway SQLite database whose connection is closed
-in tearDown; no test sleeps or touches the network.
-"""
+"""Deterministic unit tests for the task envelope and the ORCH bridge."""
 
 from __future__ import annotations
 
@@ -133,7 +121,6 @@ class TestTaskEnvelope(unittest.TestCase):
         self.assertEqual(copied.tier, envelope.tier)
         self.assertEqual(copied.status, envelope.status)
         self.assertEqual(copied.degraded_flag, envelope.degraded_flag)
-        # The original envelope is untouched.
         self.assertEqual(envelope.attempt, 0)
         for bad_attempt in (True, -2, "3", None):
             with self.subTest(bad_attempt=bad_attempt):
@@ -142,7 +129,6 @@ class TestTaskEnvelope(unittest.TestCase):
 
     def test_stage_vector_snapshot_is_immutable_and_ordered(self) -> None:
         vector = StageVector()
-        # Both views are safe when nothing has been recorded yet.
         self.assertEqual(len(vector.snapshot()), 0)
         self.assertEqual(len(vector.notes()), 0)
         vector.record("S5", True, "upstream")
@@ -160,7 +146,6 @@ class TestTaskEnvelope(unittest.TestCase):
             vector.snapshot()["S8"] = "PASSED"
         with self.assertRaises(TypeError):
             vector.notes()["S6"] = "rewritten"
-        # Snapshots are copies: later records never mutate them.
         frozen_snapshot = vector.snapshot()
         vector.record("S8", True, "late")
         self.assertNotIn("S8", frozen_snapshot)
@@ -179,13 +164,12 @@ class TestTaskEnvelope(unittest.TestCase):
             with self.subTest(case=label):
                 with self.assertRaises(TaskEnvelopeError):
                     vector.record(*args)
-        # No malformed record ever touched the vector.
         self.assertEqual(len(vector.snapshot()), 0)
         self.assertEqual(len(vector.notes()), 0)
 
 
 class TestOrchBridge(unittest.TestCase):
-    """OrchBridge validation, routing, and the S6 recording contract."""
+    """OrchBridge validation, routing, and the TRANSPORT recording contract."""
 
     def setUp(self) -> None:
         self._temp_dir = tempfile.TemporaryDirectory()
@@ -236,8 +220,8 @@ class TestOrchBridge(unittest.TestCase):
         self.assertEqual(response, b"bridge-response")
         self.assertFalse(from_replay)
         self.assertEqual(self._executor.calls, 1)
-        self.assertEqual(vector.snapshot(), {"S6": "PASSED"})
-        self.assertEqual(vector.notes(), {"S6": "executed"})
+        self.assertEqual(vector.snapshot(), {"TRANSPORT": "PASSED"})
+        self.assertEqual(vector.notes(), {"TRANSPORT": "executed"})
 
     def test_replay_path_records_s6_passed_replay(self) -> None:
         envelope = make_envelope()
@@ -259,8 +243,8 @@ class TestOrchBridge(unittest.TestCase):
         self.assertEqual(response, b"replayed-response")
         self.assertTrue(from_replay)
         self.assertEqual(self._executor.calls, 0)
-        self.assertEqual(vector.snapshot(), {"S6": "PASSED"})
-        self.assertEqual(vector.notes(), {"S6": "replay"})
+        self.assertEqual(vector.snapshot(), {"TRANSPORT": "PASSED"})
+        self.assertEqual(vector.notes(), {"TRANSPORT": "replay"})
 
     def test_executor_exception_records_failure_and_propagates(self) -> None:
         def exploding_executor(request: bytes) -> bytes:
@@ -270,8 +254,8 @@ class TestOrchBridge(unittest.TestCase):
         vector = StageVector()
         with self.assertRaises(RuntimeError):
             bridge.submit(make_envelope(), vector)
-        self.assertEqual(vector.snapshot(), {"S6": "FAILED"})
-        self.assertEqual(vector.notes(), {"S6": "RuntimeError"})
+        self.assertEqual(vector.snapshot(), {"TRANSPORT": "FAILED"})
+        self.assertEqual(vector.notes(), {"TRANSPORT": "RuntimeError"})
 
     def test_credential_denial_records_failure_and_propagates(self) -> None:
         envelope = make_envelope(
@@ -282,8 +266,8 @@ class TestOrchBridge(unittest.TestCase):
         with self.assertRaises(MatrixViolationError):
             self._bridge.submit(envelope, vector)
         self.assertEqual(self._executor.calls, 0)
-        self.assertEqual(vector.snapshot(), {"S6": "FAILED"})
-        self.assertEqual(vector.notes(), {"S6": "MatrixViolationError"})
+        self.assertEqual(vector.snapshot(), {"TRANSPORT": "FAILED"})
+        self.assertEqual(vector.notes(), {"TRANSPORT": "MatrixViolationError"})
 
     def test_lease_contention_records_failure_and_propagates(self) -> None:
         envelope = make_envelope()
@@ -294,8 +278,8 @@ class TestOrchBridge(unittest.TestCase):
         vector = StageVector()
         with self.assertRaises(DirectorError):
             self._bridge.submit(envelope, vector)
-        self.assertEqual(vector.snapshot(), {"S6": "FAILED"})
-        self.assertEqual(vector.notes(), {"S6": "DirectorError"})
+        self.assertEqual(vector.snapshot(), {"TRANSPORT": "FAILED"})
+        self.assertEqual(vector.notes(), {"TRANSPORT": "DirectorError"})
 
     def test_seats_returns_sorted_tuple(self) -> None:
         bridge = OrchBridge(
