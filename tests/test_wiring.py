@@ -1,23 +1,4 @@
-"""Deterministic unit tests for the M2 state backend and app wiring.
-
-The tests drive :func:`~nullcore.orch.wiring.build_services` exactly
-as a host process would: build the stack, inspect the returned
-mapping, and exercise the ``/api/task`` endpoint callable directly
-(pulled out of ``router.routes``) -- no HTTP client, no server, no
-network.  The dummy ``seat-alpha`` executor answers every request with
-``b"dummy-response"``; the clock is the real wall clock, but no test
-sleeps or depends on timing, so the suite stays deterministic.
-
-Coverage: the four-key services mapping with the exact types, the
-pinned connection pragmas (the 5000 ms busy timeout everywhere, the
-RAM journal preserved on ``:memory:``, and WAL plus
-``synchronous=NORMAL`` on file-backed databases), the two M1e routes
-on the assembled router, and a full end-to-end submission over
-``":memory:"`` whose executed payload carries the strict base64
-response, ``from_replay`` False, and the recorded ``S6`` verdict.
-Every connection a test opens is closed by that test; the only files
-touched live under a throwaway temporary directory.
-"""
+"""Deterministic unit tests for the M2 state backend and app wiring."""
 
 from __future__ import annotations
 
@@ -135,8 +116,8 @@ class TestWiring(unittest.TestCase):
                 base64.b64encode(b"dummy-response").decode("ascii"),
             )
             self.assertFalse(payload["from_replay"])
-            self.assertEqual(payload["stage_vector"], {"S6": "PASSED"})
-            self.assertEqual(payload["notes"], {"S6": "executed"})
+            self.assertEqual(payload["stage_vector"], {"TRANSPORT": "PASSED"})
+            self.assertEqual(payload["notes"], {"TRANSPORT": "executed"})
         finally:
             services["connection"].close()
 
